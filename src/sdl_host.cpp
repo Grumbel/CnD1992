@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "sdl_host.hpp"
+#include "gl_view.hpp"
 #include "machine.hpp"
+#include "scene.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -158,14 +161,25 @@ constexpr int sample_rate = 48000, frame_bytes = 4;
 
 struct SdlHost::Impl {
     SDL_Window *window = nullptr;
-    SDL_Renderer *renderer = nullptr;
-    SDL_Texture *texture = nullptr;
+    SDL_GLContext context = nullptr;
+    std::unique_ptr<GlView> view;
     SDL_AudioStream *audio = nullptr;
     SDL_Joystick *joystick = nullptr;
     std::string joystick_name;
     std::set<std::uint16_t> held;
-    int width = 0, height = 0;
     bool fullscreen = false, square = false;
+
+    // Every mode filled the same 4:3 monitor.
+    double aspect() const { return square ? 1.6 : 4.0 / 3; }
+    GlRectangle picture(int width, int height) const {
+        GlRectangle r;
+        r.width = std::max(1, std::min(width, int(height * aspect() + 0.5)));
+        r.height = std::max(1, std::min(height, int(width / aspect() + 0.5)));
+        r.x = (width - r.width) / 2;
+        r.y = (height - r.height) / 2;
+        return r;
+    }
+    void draw(const Scene &scene, const GlRectangle &r, int width);
 
     void choose_joystick() {
         SDL_CloseJoystick(joystick);
@@ -212,8 +226,9 @@ struct SdlHost::Impl {
     ~Impl() {
         SDL_CloseJoystick(joystick);
         SDL_DestroyAudioStream(audio);
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(renderer);
+        view.reset();
+        if (context)
+            SDL_GL_DestroyContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();
     }
@@ -228,15 +243,37 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     s.square = options.square_pixels;
     s.joystick_name = options.joystick;
     s.fullscreen = options.fullscreen;
-    checked(SDL_CreateWindowAndRenderer(
-        "Car & Driver", options.width ? options.width : 960, options.height ? options.height : 720,
-        SDL_WINDOW_RESIZABLE | (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &s.window,
-        &s.renderer));
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    const int width = options.width ? options.width : 960,
+              height = options.height ? options.height : 720;
+    const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
+                                  (options.hidden ? SDL_WINDOW_HIDDEN : 0) |
+                                  (options.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
+    for (const int samples : {4, 0}) { // not every driver can smooth edges
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
+        s.window = SDL_CreateWindow("Car & Driver", width, height, flags);
+        s.context = s.window ? SDL_GL_CreateContext(s.window) : nullptr;
+        if (s.context)
+            break;
+        if (s.window && samples) {
+            SDL_DestroyWindow(s.window);
+            s.window = nullptr;
+        }
+    }
+    checked(s.context);
+    SDL_GL_SetSwapInterval(0); // the machine's clock paces the pictures
+    s.view = std::make_unique<GlView>(
+        [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); });
     if (options.mute)
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, sample_rate};
     if (SDL_InitSubSystem(SDL_INIT_AUDIO))
-        s.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        s.audio =
+            SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (s.audio)
         SDL_ResumeAudioStreamDevice(s.audio);
     else
@@ -278,14 +315,14 @@ bool SdlHost::poll(Machine &machine) {
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
-            if (!s.width)
-                break;
-            SDL_ConvertEventToRenderCoordinates(s.renderer, &event);
             const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
-            int w = 0, h = 0;
-            SDL_GetRenderLogicalPresentation(s.renderer, &w, &h, nullptr);
-            machine.move_mouse((motion ? event.motion.x : event.button.x) / std::max(w, 1),
-                               (motion ? event.motion.y : event.button.y) / std::max(h, 1));
+            int width = 0, height = 0;
+            SDL_GetWindowSize(s.window, &width, &height);
+            const GlRectangle r = s.picture(width, height);
+            const float x = motion ? event.motion.x : event.button.x,
+                        y = motion ? event.motion.y : event.button.y;
+            machine.move_mouse((x - float(r.x)) / float(r.width),
+                               (y - float(height - r.y - r.height)) / float(r.height));
             if (!motion && event.button.button <= 3) {
                 constexpr unsigned index[]{0, 0, 2, 1};
                 machine.mouse_button(index[event.button.button], event.button.down);
@@ -304,10 +341,11 @@ bool SdlHost::poll(Machine &machine) {
     }
     machine.joystick = {};
     if (s.joystick)
-        machine.joystick = {thumbstick(SDL_GetJoystickAxis(s.joystick, 0)),
-                            thumbstick(SDL_GetJoystickAxis(s.joystick, 1)),
-                            {SDL_GetJoystickButton(s.joystick, 0), SDL_GetJoystickButton(s.joystick, 1)},
-                            true};
+        machine.joystick = {
+            thumbstick(SDL_GetJoystickAxis(s.joystick, 0)),
+            thumbstick(SDL_GetJoystickAxis(s.joystick, 1)),
+            {SDL_GetJoystickButton(s.joystick, 0), SDL_GetJoystickButton(s.joystick, 1)},
+            true};
     return true;
 }
 
@@ -316,26 +354,64 @@ void SdlHost::play(std::span<const std::int16_t> audio) {
         impl_->play(audio);
 }
 
-void SdlHost::present(Machine &machine) {
-    auto &s = *impl_;
-    const auto image = machine.pixels();
-    if (!s.texture || s.width != machine.width() || s.height != machine.height()) {
-        SDL_DestroyTexture(s.texture);
-        s.width = machine.width();
-        s.height = machine.height();
-        s.texture = SDL_CreateTexture(s.renderer, SDL_PIXELFORMAT_XRGB8888,
-                                      SDL_TEXTUREACCESS_STREAMING, s.width, s.height);
-        checked(s.texture);
-        SDL_SetTextureScaleMode(s.texture, SDL_SCALEMODE_NEAREST);
-        // Every mode filled the same 4:3 monitor.
-        checked(SDL_SetRenderLogicalPresentation(s.renderer, 960, s.square ? 600 : 720,
-                                                 SDL_LOGICAL_PRESENTATION_LETTERBOX));
+// The original's view keeps its place and scale. One as wide as the picture goes on to
+// the edges of the window.
+void SdlHost::Impl::draw(const Scene &scene, const GlRectangle &r, int width) {
+    for (const SceneView &part : scene.views) {
+        const int left = r.x + int(std::lround(part.left * r.width)),
+                  right = r.x + int(std::lround(part.right * r.width)),
+                  top = r.y + r.height - int(std::lround(part.top * r.height)),
+                  bottom = r.y + r.height - int(std::lround(part.bottom * r.height));
+        if (right <= left || top <= bottom)
+            continue;
+        const bool wide = part.left <= 0 && part.right >= 1;
+        const GlRectangle area{wide ? 0 : left, bottom, wide ? width : right - left, top - bottom};
+        const double middle = (left + right) / 2.0, across = 2 * part.tan_side / (right - left);
+        view->upload(part);
+        view->draw(area,
+                   projection((area.x - middle) * across, (area.x + area.width - middle) * across,
+                              -part.tan_up, part.tan_up),
+                   std::max(1.0f, float(r.height) / 720));
     }
-    checked(SDL_UpdateTexture(s.texture, nullptr, image.data(), s.width * 4));
-    SDL_SetRenderDrawColor(s.renderer, 0, 0, 0, 255);
-    checked(SDL_RenderClear(s.renderer));
-    checked(SDL_RenderTexture(s.renderer, s.texture, nullptr, nullptr));
-    checked(SDL_RenderPresent(s.renderer));
+}
+
+double SdlHost::widen() const {
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(impl_->window, &width, &height);
+    return height > 0 ? std::max(1.0, double(width) / height / impl_->aspect()) : 1;
+}
+
+void SdlHost::draw(Machine &machine, const Scene *scene) {
+    auto &s = *impl_;
+    int width = 0, height = 0;
+    SDL_GetWindowSizeInPixels(s.window, &width, &height);
+    if (width < 1 || height < 1)
+        return;
+    const GlRectangle r = s.picture(width, height);
+    s.view->clear({0, 0, width, height});
+    std::vector<std::uint8_t> hole;
+    if (scene) {
+        std::array<std::array<std::uint8_t, 3>, 256> palette;
+        for (unsigned i = 0; i < 256; ++i) {
+            const auto c = machine.vga().dac(std::uint8_t(machine.vga().dac_index(i)));
+            for (unsigned k = 0; k < 3; ++k)
+                palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
+        }
+        s.view->palette(palette);
+        s.draw(*scene, r, width);
+        hole = machine.vga().marks();
+    }
+    s.view->draw_picture(r, machine.pixels(), hole, machine.width(), machine.height());
+}
+
+void SdlHost::present(Machine &machine, const Scene *scene) {
+    draw(machine, scene);
+    checked(SDL_GL_SwapWindow(impl_->window));
+}
+
+std::vector<std::uint32_t> SdlHost::pixels(int &width, int &height) {
+    SDL_GetWindowSizeInPixels(impl_->window, &width, &height);
+    return impl_->view->read_pixels(width, height);
 }
 
 } // namespace cnd

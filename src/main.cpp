@@ -5,6 +5,7 @@
 #include "machine.hpp"
 #include "png.hpp"
 #ifdef CND_SDL
+#include "scene_capture.hpp"
 #include "sdl_host.hpp"
 #endif
 #include <charconv>
@@ -35,6 +36,7 @@ never changed.
   --window-size WxH     size of the window at the start
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
+  --original            the 3D view as the game drew it, not with OpenGL
   --mute                no sound
   --joystick NAME       use the first joystick whose name contains NAME, or
                         "none" (default: a gamepad, else the first joystick)
@@ -43,7 +45,8 @@ Diagnostics:
   --headless            no window; run as fast as possible, fixed clock
   --run-ms N            stop after N emulated milliseconds
   --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
-  --screenshot MS:FILE  write a PNG
+  --screenshot MS:FILE  write a PNG of the original's picture
+  --view MS:FILE        write a PNG of what the window shows; also with --headless
   --dump MS:FILE        write the program's memory at MS, or earlier when the
                         program fails
   --wav FILE            record the sound output
@@ -57,9 +60,10 @@ struct Options {
     unsigned cycles = 20000;
     std::uint64_t run_ms = 0;
     int width = 0, height = 0; // of the window
-    bool headless = false, trace = false, fullscreen = false, square = false, mute = false;
+    bool headless = false, original = false, trace = false, fullscreen = false, square = false,
+         mute = false;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
-    std::multimap<std::uint64_t, std::string> screenshots, dumps;
+    std::multimap<std::uint64_t, std::string> screenshots, views, dumps;
 };
 
 struct UsageError : std::runtime_error {
@@ -123,6 +127,8 @@ Options parse(int argc, char **argv) {
             options.fullscreen = true;
         else if (arg == "--square-pixels")
             options.square = true;
+        else if (arg == "--original")
+            options.original = true;
         else if (arg == "--mute")
             options.mute = true;
         else if (arg == "--joystick")
@@ -141,6 +147,8 @@ Options parse(int argc, char **argv) {
             add_key(options, at, name, hold * 1000);
         } else if (arg == "--screenshot")
             options.screenshots.insert(timed(value()));
+        else if (arg == "--view")
+            options.views.insert(timed(value()));
         else if (arg == "--dump")
             options.dumps.insert(timed(value()));
         else if (arg == "--wav")
@@ -209,13 +217,17 @@ int run(Options options) {
     cnd::Machine machine(drive, config);
 #ifdef CND_SDL
     std::unique_ptr<cnd::SdlHost> host;
-    if (!options.headless)
+    std::unique_ptr<cnd::SceneCapture> capture;
+    if (!options.headless || !options.views.empty())
         host = std::make_unique<cnd::SdlHost>(
-            cnd::HostOptions{options.fullscreen, options.mute, options.square, options.width,
-                             options.height, options.joystick});
+            cnd::HostOptions{options.fullscreen, options.mute || options.headless, options.square,
+                             options.headless, options.width, options.height, options.joystick});
+    if (host && !options.original)
+        capture = std::make_unique<cnd::SceneCapture>(machine);
 #else
-    if (!options.headless)
-        throw std::runtime_error("built without SDL3; only --headless is available");
+    if (!options.headless || !options.views.empty())
+        throw std::runtime_error(
+            "built without SDL3; only --headless is available, without --view");
 #endif
     machine.start(options.program, options.arguments);
 
@@ -231,8 +243,14 @@ int run(Options options) {
     while (!machine.exited() && machine.now_us() + 1 < end) {
 #ifdef CND_SDL
         const auto begin = Clock::now();
-        if (host && !host->poll(machine))
+        if (host && !options.headless && !host->poll(machine))
             break;
+        std::shared_ptr<const cnd::Scene> scene;
+        if (capture) {
+            capture->update();
+            capture->widen = host->widen();
+            scene = capture->shown();
+        }
 #endif
         const auto now = machine.now_us();
         while (!options.keys.empty() && options.keys.begin()->first <= now) {
@@ -246,6 +264,16 @@ int run(Options options) {
                                                  unsigned(machine.height()), machine.pixels()));
                 path.clear();
             }
+#ifdef CND_SDL
+        for (auto &[at, path] : options.views)
+            if (at <= now && !path.empty()) {
+                host->draw(machine, scene.get());
+                int width = 0, height = 0;
+                const auto image = host->pixels(width, height);
+                write_file(path, cnd::encode_png(unsigned(width), unsigned(height), image));
+                path.clear();
+            }
+#endif
         for (auto &[at, path] : options.dumps)
             if (at <= now && !path.empty()) {
                 write_file(path, machine.memory());
@@ -268,9 +296,11 @@ int run(Options options) {
         if (!options.wav.empty())
             recording.insert(recording.end(), audio.begin(), audio.end());
 #ifdef CND_SDL
-        if (host) {
+        if (host && !options.headless) {
             host->play(audio);
-            host->present(machine);
+            if (capture)
+                scene = capture->shown();
+            host->present(machine, scene.get());
             const auto due = origin + std::chrono::microseconds(machine.now_us());
             const std::chrono::duration<double, std::micro> busy = Clock::now() - begin;
             machine.speed(governor.update(busy.count() / cnd::Vga::frame_us));

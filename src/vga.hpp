@@ -67,6 +67,12 @@ class Vga {
 
     // The colors of a picture as they are in memory; only where a pixel is a byte.
     std::vector<std::uint8_t> indices() const;
+    // What is written while this is on counts as part of the 3D view, whichever its
+    // color; copies within the memory keep what they were.
+    void marking(bool scene) { marking_ = scene; }
+    // For each pixel of the picture 1 if it is part of the 3D view. Empty in modes
+    // that have none.
+    std::vector<std::uint8_t> marks() const;
     void attribute(unsigned index, std::uint8_t value) { attr_[index & 31] = value; }
     std::uint8_t attribute(unsigned index) const { return attr_[index & 31]; }
     void dac(std::uint8_t index, std::uint8_t r, std::uint8_t g, std::uint8_t b);
@@ -87,6 +93,8 @@ class Vga {
 
   private:
     std::uint32_t rgb(unsigned index) const;
+    using Planes = std::array<std::array<std::uint8_t, 65536>, 4>;
+    std::vector<std::uint8_t> scan(const Planes &planes) const;
     unsigned line_compare() const;
     bool chain4() const { return seq_[4] & 8; }
     // How often each line of memory is scanned out.
@@ -100,6 +108,9 @@ class Vga {
     std::unique_ptr<std::uint8_t[], Free> vram_;
     std::array<std::array<std::uint8_t, 65536>, 4> planes_{};
     std::array<std::uint8_t, 4> latch_{};
+    std::array<std::array<std::uint8_t, 65536>, 4> marks_{};
+    std::array<std::uint8_t, 4> latch_marks_{};
+    bool marking_ = false;
     std::array<std::uint8_t, 256> seq_{}, gc_{}, crtc_{};
     std::array<std::uint8_t, 32> attr_{};
     std::array<std::array<std::uint8_t, 3>, 256> dac_{};

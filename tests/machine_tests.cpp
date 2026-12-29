@@ -105,6 +105,15 @@ void unchained() {
     out(0x3c4, 2, 4);
     vga.write(80, 7);
     expect(vga.indices()[320 + 2] == 7, "one plane");
+    vga.marking(true);
+    vga.write(80, 7);
+    vga.marking(false);
+    vga.write(81, 7);
+    expect(vga.marks()[320 + 2] == 1 && vga.marks()[320 + 6] == 0, "marks of the 3D view");
+    out(0x3ce, 5, 1); // copies what was read last
+    vga.read(80);
+    vga.write(82, 0);
+    expect(vga.marks()[320 + 10] == 1, "marks go along with a copy");
 }
 
 } // namespace

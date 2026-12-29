@@ -50,11 +50,7 @@ Vga::Vga() : vram_(static_cast<std::uint8_t *>(std::aligned_alloc(4096, svga_mem
 
 const std::vector<Vga::SvgaMode> &Vga::svga_modes() {
     static const std::vector<SvgaMode> modes{
-        {0x100, 640, 400},
-        {0x101, 640, 480},
-        {0x103, 800, 600},
-        {0x105, 1024, 768}
-};
+        {0x100, 640, 400}, {0x101, 640, 480}, {0x103, 800, 600}, {0x105, 1024, 768}};
     return modes;
 }
 
@@ -84,6 +80,8 @@ void Vga::set_mode(std::uint8_t mode, bool clear) {
     if (clear)
         for (auto &plane : planes_)
             plane.fill(0);
+    for (auto &plane : marks_)
+        plane.fill(0);
     seq_.fill(0);
     gc_.fill(0);
     crtc_.fill(0);
@@ -101,7 +99,9 @@ void Vga::set_mode(std::uint8_t mode, bool clear) {
     crtc_[0x01] = mode == 0x0d || mode <= 1 ? 39 : 79;
     crtc_[0x07] = std::uint8_t(0x1d | ((lines - 1) >> 8 & 1) << 1);
     crtc_[0x09] = std::uint8_t(0x40 | (mode == 0x0d || mode == 0x0e ? 0x80 : 0) |
-                               (text_mode() ? 15 : cga_mode() || mode == 0x13 ? 1 : 0));
+                               (text_mode()                  ? 15
+                                : cga_mode() || mode == 0x13 ? 1
+                                                             : 0));
     crtc_[0x12] = std::uint8_t(lines - 1);
     crtc_[0x13] = mode == 0x0d || mode <= 1 || cga_mode() ? 20 : 40;
     crtc_[0x18] = 255;
@@ -285,8 +285,10 @@ std::uint8_t Vga::read(std::uint16_t offset) {
     // chained and unchained views share one scanout formula.
     if (chain4())
         return planes_[offset & 3][offset >> 2];
-    for (unsigned p = 0; p < 4; ++p)
+    for (unsigned p = 0; p < 4; ++p) {
         latch_[p] = planes_[p][offset];
+        latch_marks_[p] = marks_[p][offset];
+    }
     if (!(gc_[5] & 8))
         return latch_[gc_[4] & 3];
     std::uint8_t result = 255;
@@ -302,8 +304,10 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
         return;
     }
     if (chain4()) {
-        if (seq_[2] & (1 << (offset & 3)))
+        if (seq_[2] & (1 << (offset & 3))) {
             planes_[offset & 3][offset >> 2] = value;
+            marks_[offset & 3][offset >> 2] = marking_;
+        }
         return;
     }
     const unsigned mode = gc_[5] & 3, rotate = gc_[3] & 7;
@@ -312,6 +316,8 @@ void Vga::write(std::uint16_t offset, std::uint8_t value) {
         if (!(seq_[2] & (1 << p)))
             continue;
         auto &target = planes_[p][offset];
+        const bool copy = mode == 1 || (mode != 3 && gc_[8] == 0);
+        marks_[p][offset] = copy ? latch_marks_[p] : std::uint8_t(marking_);
         if (mode == 1) {
             target = latch_[p];
             continue;
@@ -407,24 +413,36 @@ unsigned Vga::line_compare() const {
     return (crtc_[0x18] | (crtc_[7] & 0x10 ? 0x100 : 0) | (crtc_[9] & 0x40 ? 0x200 : 0)) / repeat();
 }
 
-std::vector<std::uint8_t> Vga::indices() const {
+// Of the unchained and chained modes with 256 colors.
+std::vector<std::uint8_t> Vga::scan(const Planes &planes) const {
     const unsigned w = unsigned(width()), h = unsigned(height());
     std::vector<std::uint8_t> out(std::size_t(w) * h);
     const unsigned compare = line_compare();
     for (unsigned y = 0; y < h; ++y) {
         const auto to = out.begin() + std::ptrdiff_t(std::size_t(y) * w);
-        if (svga()) {
-            for (unsigned x = 0; x < w; ++x)
-                to[x] = vram_[(svga_.start + y * svga_.pitch + x) % svga_memory_size];
-        } else if (mode_ == 0x13) {
-            const bool split = y > compare;
-            const unsigned base = split ? 0 : start_address(), line = split ? y - compare - 1 : y;
-            const unsigned row = base + line * crtc_[0x13] * 2,
-                           pan = split ? 0 : (attr_[0x13] >> 1) & 3;
-            for (unsigned x = 0; x < w; ++x)
-                to[x] = planes_[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff];
-        }
+        const bool split = y > compare;
+        const unsigned base = split ? 0 : start_address(), line = split ? y - compare - 1 : y;
+        const unsigned row = base + line * crtc_[0x13] * 2,
+                       pan = split ? 0 : (attr_[0x13] >> 1) & 3;
+        for (unsigned x = 0; x < w; ++x)
+            to[x] = planes[(x + pan) & 3][(row + (x + pan) / 4) & 0xffff];
     }
+    return out;
+}
+
+std::vector<std::uint8_t> Vga::marks() const {
+    return mode_ == 0x13 ? scan(marks_) : std::vector<std::uint8_t>{};
+}
+
+std::vector<std::uint8_t> Vga::indices() const {
+    if (mode_ == 0x13)
+        return scan(planes_);
+    const unsigned w = unsigned(width()), h = unsigned(height());
+    std::vector<std::uint8_t> out(std::size_t(w) * h);
+    if (svga())
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+                out[y * w + x] = vram_[(svga_.start + y * svga_.pitch + x) % svga_memory_size];
     return out;
 }
 

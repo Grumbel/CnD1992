@@ -7,7 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Linux port of *Car & Driver* (Electronic Arts, 1992). It runs the original
 program on an emulated 386 in real mode. DOS, the BIOS, expanded memory and the
-PC hardware are host code and SDL3.
+PC hardware are host code and SDL3. The 3D view of the race is drawn with OpenGL 3.3
+at the resolution of the window, and shows more to the sides in a wide one. The
+instruments, map and menus stay the original's. `--original` turns this off.
 
 The game files are not part of this repository. Unpack them somewhere, and pass the
 directory that contains `C&D.EXE`:
@@ -43,8 +45,11 @@ test uses it.
 
 ```sh
 build/carndriver --headless --run-ms 13000 --key 6000:Escape --screenshot 12000:race.png \
-  ../game/CarDrive
+  --view 12000:opengl.png ../game/CarDrive
 ```
+
+`--screenshot` writes what the game drew and `--view` what the window would show, so
+the two can be compared. `--view` needs a display, for which Xvfb will do.
 
 See [docs/findings.md](docs/findings.md) for how the game works.
 

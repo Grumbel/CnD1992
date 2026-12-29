@@ -17,6 +17,10 @@ loads 16 paragraphs behind the PSP.
 | Timer handler (INT 8), 256 Hz (divisor 1235h) | 0000:B59D |
 | Expanded memory (INT 67h) | 0000:B6FC to B854 |
 | Detection of SVGA cards | 0000:B857 to BBD3 |
+| Main loop of the race | 0000:016C |
+| Panorama on the horizon | 0000:8AF7 |
+| 3D engine, one picture | 2E35:0022 to 01EE, data segment 12B5 |
+| Rasterizer | 6D06, data segment 5D61 |
 
 - Command line: `-a` AdLib, `-r` Roland, `-16` 16-color magazine.
 - The magazine uses VESA mode 101h (640x480 with 256 colors) and calls the
@@ -25,3 +29,49 @@ loads 16 paragraphs behind the PSP.
 - With less than the memory it wants, it puts data into expanded memory, for which it
   looks for `EMMXXXX0` at the segment of INT 67h. It maps pages with functions 44h
   and 50h.
+
+## The 3D engine
+
+It interprets display lists. The low byte of a word is the operation, an offset into
+the table of handlers at 12B5:1F60, and its operands follow. For each picture it draws
+the ground and sky, a gradient above the horizon, the panorama, clouds, the terrain,
+and then the objects, sorted from back to front. There is no depth buffer.
+
+Coordinates for the eye have x to the right, y up and z forward. They are 16 bits wide
+and scaled so that the edges of the view are at |x| = z and |y| = z: the factors for x,
+y and z are at 12B5:1F44, as fractions of 32768. An object's coordinates are shifted
+left by the byte at 12B5:0000 to use all 16 bits, and count in units of 2^n with n
+at 12B5:2120. Points of the world (operations 20 and 5A) have a shift of their own.
+The object's vertices are at 12B5:00B8, 8 bytes each: x, y, z, a byte of flags for the
+edges they are beyond, a byte with the shade.
+
+| Drawing | Handler in 2E35 |
+| --- | --- |
+| Polygon, clipped if necessary (7E, 74, 76) | 1F8E |
+| Polygon known to be in sight (E4, DA, DC) | 435E |
+| Thick line, as a polygon (9C, 80) | 1FC6, 43C5 |
+| Line (96, 72, FC, D8) | 1990, 485C |
+| Point (08), disc (3A) | 1941, 18C3 |
+| Sprite that turns with the picture (A4), on four vertices (36) | 6C75, or 6C86 without clipping |
+| Upright sprite (BE; A4 on tracks that have no turning ones) | 3D0A, 3E83 |
+| Color from the table of materials (BC, 5C) | 28CA |
+| Polygons are convex (44), of any shape (40), shaded (AC) | 2A77, 2A8C, 2A4E |
+
+A material is an entry in a table at 5D61:0DEC, with the palette color in the high
+byte. Material C8, the shadow, covers every other pixel. Shaded polygons interpolate
+palette colors from the material's on. Sprites are palette pictures of up to 256
+columns without gaps, in which color 255 is transparent.
+
+The panorama has 35 pictures, listed at 77AB:AEF2, clockwise from the z axis. The game
+sets them next to each other along a straight line.
+
+## OpenGL
+
+`SceneCapture` watches these handlers and keeps the vertices as they are before
+clipping, without the factors for the edges of the view. `GlView` draws them in the same
+order. While the engine is at work, `Vga` marks what is written to graphics memory; all
+pixels without the mark cover the scene. The game changes pages at 6D06:0DA9, and then
+the scene it has just drawn is the one on display.
+
+For a window wider than 4:3, `SceneCapture` lowers the factor for x once the engine has
+computed it (2E35:037A). The engine then keeps what lies further to the sides.

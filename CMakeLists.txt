@@ -19,7 +19,7 @@ target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
 add_library(cnd_machine STATIC
   src/bios.cpp src/cpu.cpp src/dos.cpp src/drive.cpp src/ems.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/png.cpp src/vga.cpp)
+  src/opl.cpp src/pit.cpp src/png.cpp src/scene_capture.cpp src/vga.cpp)
 target_include_directories(cnd_machine PUBLIC src)
 target_include_directories(cnd_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(cnd_machine PRIVATE -Wall -Wextra)
@@ -30,7 +30,7 @@ target_compile_options(carndriver PRIVATE -Wall -Wextra)
 target_link_libraries(carndriver PRIVATE cnd_machine)
 if(CND_WITH_SDL)
   find_package(SDL3 REQUIRED CONFIG)
-  target_sources(carndriver PRIVATE src/sdl_host.cpp)
+  target_sources(carndriver PRIVATE src/sdl_host.cpp src/gl_view.cpp)
   target_compile_definitions(carndriver PRIVATE CND_SDL)
   target_link_libraries(carndriver PRIVATE SDL3::SDL3)
 endif()
