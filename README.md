@@ -1,0 +1,53 @@
+<!--
+SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Car & Driver
+
+Linux port of *Car & Driver* (Electronic Arts, 1992). It runs the original
+program on an emulated 386 in real mode. DOS, the BIOS, expanded memory and the
+PC hardware are host code and SDL3.
+
+The game files are not part of this repository. Unpack them somewhere, and pass the
+directory that contains `C&D.EXE`:
+
+```sh
+nix run . -- ../game/CarDrive
+nix run . -- --help
+```
+
+The game directory is never changed. Settings, records and replays go to
+`$XDG_STATE_HOME/carndriver`.
+
+## The original for comparison
+
+```sh
+nix run .#carndriver-dosbox -- ../game/CarDrive
+```
+
+This runs the game in DOSBox-X. It writes into the directory it is given.
+
+## Development
+
+```sh
+nix develop
+cmake -G Ninja -S . -B build && cmake --build build && ctest --test-dir build
+```
+
+`tests/cpu_tests.cpp` compares the interpreter with
+[Unicorn](https://www.unicorn-engine.org), one random instruction at a time. Only the
+test uses it.
+
+`--headless` runs without a window and as fast as possible, for testing:
+
+```sh
+build/carndriver --headless --run-ms 13000 --key 6000:Escape --screenshot 12000:race.png \
+  ../game/CarDrive
+```
+
+See [docs/findings.md](docs/findings.md) for how the game works.
+
+## License
+
+GPL-3.0-or-later. The game is not part of this project and belongs to its owners.
