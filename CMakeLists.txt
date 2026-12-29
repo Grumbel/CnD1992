@@ -30,9 +30,30 @@ target_compile_options(carndriver PRIVATE -Wall -Wextra)
 target_link_libraries(carndriver PRIVATE cnd_machine)
 if(CND_WITH_SDL)
   find_package(SDL3 REQUIRED CONFIG)
-  target_sources(carndriver PRIVATE src/sdl_host.cpp src/gl_view.cpp)
+  find_package(Threads REQUIRED)
+  target_sources(carndriver PRIVATE src/sdl_host.cpp src/gl_view.cpp
+    src/vr_headset.cpp src/vr_view.cpp)
   target_compile_definitions(carndriver PRIVATE CND_SDL)
-  target_link_libraries(carndriver PRIVATE SDL3::SDL3)
+  target_link_libraries(carndriver PRIVATE SDL3::SDL3 Threads::Threads)
+  # OpenXR's structures begin with their type and are zero after that.
+  set_source_files_properties(src/vr_headset.cpp PROPERTIES
+    COMPILE_OPTIONS -Wno-missing-field-initializers)
+  # Headsets (--vr), where the OpenXR loader is installed. Without it there is only
+  # the simulated one.
+  set(CND_WITH_OPENXR_DEFAULT OFF)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenXR CONFIG QUIET)
+    if(OpenXR_FOUND)
+      set(CND_WITH_OPENXR_DEFAULT ON)
+    endif()
+  endif()
+  option(CND_WITH_OPENXR "Build --vr with OpenXR" ${CND_WITH_OPENXR_DEFAULT})
+  if(CND_WITH_OPENXR)
+    find_package(OpenXR CONFIG REQUIRED)
+    target_compile_definitions(carndriver PRIVATE CND_OPENXR)
+    target_link_libraries(carndriver PRIVATE OpenXR::openxr_loader ${CMAKE_DL_LIBS})
+  endif()
+  message(STATUS "OpenXR (--vr): ${CND_WITH_OPENXR}")
 endif()
 install(TARGETS carndriver RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
@@ -41,6 +62,10 @@ if(BUILD_TESTING)
   target_compile_options(machine-tests PRIVATE -Wall -Wextra)
   target_link_libraries(machine-tests PRIVATE cnd_machine)
   add_test(NAME machine COMMAND machine-tests)
+  add_executable(vr-tests tests/vr_tests.cpp)
+  target_include_directories(vr-tests PRIVATE src)
+  target_compile_options(vr-tests PRIVATE -Wall -Wextra)
+  add_test(NAME vr COMMAND vr-tests)
 
   # Compares the interpreter with Unicorn, where that is installed. Not for release:
   # parts of Unicorn are GPL-2.0-only.

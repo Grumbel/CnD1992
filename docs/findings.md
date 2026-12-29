@@ -75,3 +75,8 @@ the scene it has just drawn is the one on display.
 
 For a window wider than 4:3, `SceneCapture` lowers the factor for x once the engine has
 computed it (2E35:037A). The engine then keeps what lies further to the sides.
+
+The camera's position (12B5:1EEA, 1EEE, 1EF2; 32 bits each) counts in 1/16 m, the
+vertices in 1/8 m. The matrix at 12B5:0084 has the world's x, y and z axes as the eye
+sees them, in rows; at 2E35:01EF it is complete, and everything that depends on the
+direction of the view is computed after that.

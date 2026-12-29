@@ -63,20 +63,24 @@ void main() {
 )";
 const char *picture_vertex_source = R"(#version 330 core
 layout(location = 0) in vec4 a_position;
+layout(location = 2) in vec4 a_look;
+uniform mat4 u_matrix;
 out vec2 v_place;
 void main() {
-    v_place = vec2(a_position.x + 1.0, 1.0 - a_position.y) * 0.5;
-    gl_Position = a_position;
+    v_place = a_look.xy;
+    gl_Position = u_matrix * a_position;
 }
 )";
 const char *picture_fragment_source = R"(#version 330 core
 in vec2 v_place;
 uniform sampler2D u_picture;
+uniform float u_brightness;
 out vec4 color;
 void main() {
     color = texture(u_picture, v_place);
     if (color.a < 0.5)
         discard;
+    color.rgb *= u_brightness;
 }
 )";
 
@@ -180,6 +184,8 @@ GlView::GlView(GlLoader loader) : gl_(std::make_unique<Gl>(loader)) {
     picture_program_ = gl.link(picture_vertex_source, picture_fragment_source);
     u_matrix_ = gl.GetUniformLocation(program_, "u_matrix");
     u_pixel_ = gl.GetUniformLocation(program_, "u_pixel");
+    u_picture_matrix_ = gl.GetUniformLocation(picture_program_, "u_matrix");
+    u_brightness_ = gl.GetUniformLocation(picture_program_, "u_brightness");
     gl.UseProgram(program_);
     gl.Uniform1i(gl.GetUniformLocation(program_, "u_texture"), 0);
     gl.Uniform1i(gl.GetUniformLocation(program_, "u_palette"), 1);
@@ -187,14 +193,19 @@ GlView::GlView(GlLoader loader) : gl_(std::make_unique<Gl>(loader)) {
     gl.BindVertexArray(array_);
     gl.GenBuffers(1, &buffer_);
     gl.BindBuffer(GL_ARRAY_BUFFER, buffer_);
-    for (unsigned i = 0; i < 3; ++i) {
-        gl.EnableVertexAttribArray(i);
-        gl.VertexAttribPointer(i, 4, GL_FLOAT, 0, sizeof(Vertex),
-                               reinterpret_cast<const void *>(std::size_t(i) * 16));
-    }
+    gl.GenBuffers(1, &quad_);
+    set_attributes();
     gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     palette_ = gl.texture();
     picture_ = gl.texture();
+}
+
+void GlView::set_attributes() { // of the bound buffer
+    for (unsigned i = 0; i < 3; ++i) {
+        gl_->EnableVertexAttribArray(i);
+        gl_->VertexAttribPointer(i, 4, GL_FLOAT, 0, sizeof(Vertex),
+                                 reinterpret_cast<const void *>(std::size_t(i) * 16));
+    }
 }
 
 GlView::~GlView() {
@@ -204,6 +215,7 @@ GlView::~GlView() {
     gl.DeleteTextures(1, &palette_);
     gl.DeleteTextures(1, &picture_);
     gl.DeleteBuffers(1, &buffer_);
+    gl.DeleteBuffers(1, &quad_);
     gl.DeleteVertexArrays(1, &array_);
     gl.DeleteProgram(program_);
     gl.DeleteProgram(picture_program_);
@@ -323,6 +335,14 @@ void GlView::draw(const GlRectangle &area, const Mat4 &matrix, float line_width)
 
 void GlView::draw_picture(const GlRectangle &area, std::span<const std::uint32_t> pixels,
                           std::span<const std::uint8_t> hole, int columns, int rows) {
+    upload_picture(pixels, hole, columns, rows);
+    constexpr Mat4 none{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    draw_quad(area, none,
+              {{{-1, 1, 0, 0, 0}, {1, 1, 0, 1, 0}, {-1, -1, 0, 0, 1}, {1, -1, 0, 1, 1}}});
+}
+
+void GlView::upload_picture(std::span<const std::uint32_t> pixels,
+                            std::span<const std::uint8_t> hole, int columns, int rows) {
     const std::size_t count = std::size_t(columns) * std::size_t(rows);
     if (pixels.size() < count || (!hole.empty() && hole.size() < count))
         throw std::invalid_argument("the picture is too small");
@@ -333,23 +353,38 @@ void GlView::draw_picture(const GlRectangle &area, std::span<const std::uint32_t
         texels[4 * i + 2] = std::uint8_t(pixels[i]);
         texels[4 * i + 3] = !hole.empty() && hole[i] ? 0 : 255;
     }
+    gl_->ActiveTexture(GL_TEXTURE0);
+    gl_->BindTexture(GL_TEXTURE_2D, picture_);
+    gl_->TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                    texels.data());
+}
+
+void GlView::draw_quad(const GlRectangle &area, const Mat4 &matrix,
+                       const std::array<Corner, 4> &corners, float brightness) {
     Gl &gl = *gl_;
     gl.target(area);
     gl.UseProgram(picture_program_); // its sampler is at texture unit 0
+    gl.UniformMatrix4fv(u_picture_matrix_, 1, 0, matrix.data());
+    gl.Uniform1f(u_brightness_, brightness);
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, picture_);
-    gl.TexImage2D(GL_TEXTURE_2D, 0, int(GL_RGBA), columns, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                  texels.data());
-    std::array<Vertex, 4> corners{};
+    std::array<Vertex, 4> vertices{};
     for (unsigned i = 0; i < 4; ++i) {
-        corners[i].position[0] = i & 1 ? 1 : -1;
-        corners[i].position[1] = i & 2 ? 1 : -1;
-        corners[i].position[3] = 1;
+        const Corner &c = corners[i];
+        vertices[i].position[0] = float(c.x);
+        vertices[i].position[1] = float(c.y);
+        vertices[i].position[2] = float(c.z);
+        vertices[i].position[3] = 1;
+        vertices[i].u = float(c.u);
+        vertices[i].v = float(c.v);
     }
     gl.BindVertexArray(array_);
-    gl.BindBuffer(GL_ARRAY_BUFFER, buffer_);
-    gl.BufferData(GL_ARRAY_BUFFER, sizeof corners, corners.data(), GL_STREAM_DRAW);
+    gl.BindBuffer(GL_ARRAY_BUFFER, quad_);
+    gl.BufferData(GL_ARRAY_BUFFER, sizeof vertices, vertices.data(), GL_STREAM_DRAW);
+    set_attributes();
     gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    gl.BindBuffer(GL_ARRAY_BUFFER, buffer_); // the scene is drawn again for the other eye
+    set_attributes();
 }
 
 std::vector<std::uint32_t> GlView::read_pixels(int width, int height) {
@@ -375,6 +410,15 @@ Mat4 projection(double left, double right, double down, double up) {
     m[10] = 0.5f; // of no use but to clip what is behind the eye
     m[11] = 1;
     m[14] = float(-1.5 * near_plane);
+    return m;
+}
+
+Mat4 operator*(const Mat4 &a, const Mat4 &b) {
+    Mat4 m{};
+    for (unsigned column = 0; column < 4; ++column)
+        for (unsigned row = 0; row < 4; ++row)
+            for (unsigned i = 0; i < 4; ++i)
+                m[4 * column + row] += a[4 * i + row] * b[4 * column + i];
     return m;
 }
 

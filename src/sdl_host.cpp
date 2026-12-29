@@ -5,12 +5,17 @@
 #include "gl_view.hpp"
 #include "machine.hpp"
 #include "scene.hpp"
+#include "vr_view.hpp"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <exception>
+#include <mutex>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace cnd {
@@ -180,6 +185,64 @@ struct SdlHost::Impl {
         return r;
     }
     void draw(const Scene &scene, const GlRectangle &r, int width);
+    void draw(const Picture &picture);
+    Picture take(Machine &machine, std::shared_ptr<const Scene> scene) const;
+
+    // The headset wants pictures at its own pace, and waiting for it would hold up the
+    // machine. While the thread runs, OpenGL belongs to it.
+    std::unique_ptr<VrHeadset> headset;
+    bool simulated = false;
+    std::jthread thread;
+    mutable std::mutex mutex; // of the following
+    std::shared_ptr<const Picture> newest;
+    std::optional<HeadLook> look;
+    std::exception_ptr failure;
+
+    bool draw_headset(const Picture &picture) {
+        std::array<EyeView, 2> eyes;
+        if (!headset->begin(eyes)) {
+            const std::scoped_lock lock(mutex);
+            if (!headset->paced())
+                look.reset();
+            return false;
+        }
+        {
+            const std::scoped_lock lock(mutex);
+            look = look_of(eyes);
+        }
+        draw_for_eyes(*view, *headset, eyes, picture);
+        headset->end();
+        headset->mirror(picture.width, picture.height);
+        return true;
+    }
+    void run_headset(const std::stop_token &stop) {
+        using Clock = std::chrono::steady_clock;
+        try {
+            checked(SDL_GL_MakeCurrent(window, context));
+            const auto start = Clock::now();
+            unsigned pictures = 0;
+            while (!stop.stop_requested()) {
+                std::shared_ptr<const Picture> picture;
+                {
+                    const std::scoped_lock lock(mutex);
+                    picture = newest;
+                }
+                const bool shown = draw_headset(*picture);
+                pictures += shown;
+                if (!shown)
+                    draw(*picture);
+                checked(SDL_GL_SwapWindow(window));
+                if (!headset->paced())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(11));
+            }
+            const std::chrono::duration<double> time = Clock::now() - start;
+            SDL_Log("Headset: %.1f pictures per second", pictures / time.count());
+        } catch (...) {
+            const std::scoped_lock lock(mutex);
+            failure = std::current_exception();
+        }
+        SDL_GL_MakeCurrent(window, nullptr);
+    }
 
     void choose_joystick() {
         SDL_CloseJoystick(joystick);
@@ -223,9 +286,18 @@ struct SdlHost::Impl {
         SDL_PutAudioStreamData(audio, samples.data(), int(samples.size_bytes()));
     }
 
+    void stop_thread() { // and take OpenGL back
+        if (!thread.joinable())
+            return;
+        thread.request_stop();
+        thread.join();
+        SDL_GL_MakeCurrent(window, context);
+    }
     ~Impl() {
+        stop_thread();
         SDL_CloseJoystick(joystick);
         SDL_DestroyAudioStream(audio);
+        headset.reset();
         view.reset();
         if (context)
             SDL_GL_DestroyContext(context);
@@ -239,6 +311,9 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     // Leave SIGINT to the OS so that Ctrl-C works whatever the guest does.
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     SDL_SetAppMetadata("Car & Driver", nullptr, nullptr);
+    s.simulated = options.simulated_head.has_value();
+    if (options.vr && !s.simulated)
+        VrHeadset::prepare_video();
     checked(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD));
     s.square = options.square_pixels;
     s.joystick_name = options.joystick;
@@ -247,7 +322,9 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    const int width = options.width ? options.width : 960,
+    const int width = options.width ? options.width
+                      : s.simulated ? 1440
+                                    : 960,
               height = options.height ? options.height : 720;
     const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                                   (options.hidden ? SDL_WINDOW_HIDDEN : 0) |
@@ -268,6 +345,15 @@ SdlHost::SdlHost(const HostOptions &options) : impl_(std::make_unique<Impl>()) {
     SDL_GL_SetSwapInterval(0); // the machine's clock paces the pictures
     s.view = std::make_unique<GlView>(
         [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); });
+    if (options.vr) {
+        s.headset = std::make_unique<VrHeadset>(
+            [](const char *name) -> GlProc { return SDL_GL_GetProcAddress(name); },
+            options.simulated_head);
+        SDL_Log("Headset: %s", s.headset->description().c_str());
+        std::array<EyeView, 2> eyes;
+        if (s.simulated && s.headset->begin(eyes)) // stays as it is
+            s.look = look_of(eyes);
+    }
     if (options.mute)
         return;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, sample_rate};
@@ -284,6 +370,13 @@ SdlHost::~SdlHost() = default;
 
 bool SdlHost::poll(Machine &machine) {
     auto &s = *impl_;
+    if (s.headset) {
+        const std::scoped_lock lock(s.mutex);
+        if (s.failure)
+            std::rethrow_exception(s.failure);
+        if (s.headset->exit_requested())
+            return false;
+    }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         switch (event.type) {
@@ -295,6 +388,11 @@ bool SdlHost::poll(Machine &machine) {
                     s.fullscreen = !s.fullscreen;
                     SDL_SetWindowFullscreen(s.window, s.fullscreen);
                 }
+                break;
+            }
+            if (s.headset && event.key.scancode == SDL_SCANCODE_R &&
+                (event.key.mod & SDL_KMOD_CTRL)) {
+                s.headset->recenter();
                 break;
             }
             // Repeats pass through: PC keyboards repeat make codes as well.
@@ -381,32 +479,66 @@ double SdlHost::widen() const {
     return height > 0 ? std::max(1.0, double(width) / height / impl_->aspect()) : 1;
 }
 
-void SdlHost::draw(Machine &machine, const Scene *scene) {
-    auto &s = *impl_;
-    int width = 0, height = 0;
-    SDL_GetWindowSizeInPixels(s.window, &width, &height);
-    if (width < 1 || height < 1)
-        return;
-    const GlRectangle r = s.picture(width, height);
-    s.view->clear({0, 0, width, height});
-    std::vector<std::uint8_t> hole;
-    if (scene) {
-        std::array<std::array<std::uint8_t, 3>, 256> palette;
+std::optional<HeadLook> SdlHost::head() const {
+    const std::scoped_lock lock(impl_->mutex);
+    return impl_->look;
+}
+
+Picture SdlHost::Impl::take(Machine &machine, std::shared_ptr<const Scene> scene) const {
+    Picture p;
+    SDL_GetWindowSizeInPixels(window, &p.width, &p.height);
+    const auto pixels = machine.pixels();
+    p.pixels.assign(pixels.begin(), pixels.end());
+    p.columns = machine.width();
+    p.rows = machine.height();
+    p.scene = std::move(scene);
+    if (p.scene) {
         for (unsigned i = 0; i < 256; ++i) {
             const auto c = machine.vga().dac(std::uint8_t(machine.vga().dac_index(i)));
             for (unsigned k = 0; k < 3; ++k)
-                palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
+                p.palette[i][k] = std::uint8_t(c[k] << 2 | c[k] >> 4);
         }
-        s.view->palette(palette);
-        s.draw(*scene, r, width);
-        hole = machine.vga().marks();
+        p.hole = machine.vga().marks();
     }
-    s.view->draw_picture(r, machine.pixels(), hole, machine.width(), machine.height());
+    return p;
 }
 
-void SdlHost::present(Machine &machine, const Scene *scene) {
-    draw(machine, scene);
-    checked(SDL_GL_SwapWindow(impl_->window));
+void SdlHost::Impl::draw(const Picture &p) {
+    if (p.width < 1 || p.height < 1)
+        return;
+    const GlRectangle r = picture(p.width, p.height);
+    view->clear({0, 0, p.width, p.height});
+    if (p.scene) {
+        view->palette(p.palette);
+        draw(*p.scene, r, p.width);
+    }
+    view->draw_picture(r, p.pixels, p.hole, p.columns, p.rows);
+}
+
+void SdlHost::draw(Machine &machine, std::shared_ptr<const Scene> scene) {
+    auto &s = *impl_;
+    s.stop_thread(); // present() starts it again
+    const Picture picture = s.take(machine, std::move(scene));
+    if (!s.headset || !s.draw_headset(picture))
+        s.draw(picture);
+}
+
+void SdlHost::present(Machine &machine, std::shared_ptr<const Scene> scene) {
+    auto &s = *impl_;
+    if (s.headset) {
+        auto picture = std::make_shared<const Picture>(s.take(machine, std::move(scene)));
+        {
+            const std::scoped_lock lock(s.mutex);
+            s.newest = std::move(picture);
+        }
+        if (!s.thread.joinable()) {
+            checked(SDL_GL_MakeCurrent(s.window, nullptr));
+            s.thread = std::jthread([&s](const std::stop_token &stop) { s.run_headset(stop); });
+        }
+        return;
+    }
+    draw(machine, std::move(scene));
+    checked(SDL_GL_SwapWindow(s.window));
 }
 
 std::vector<std::uint32_t> SdlHost::pixels(int &width, int &height) {

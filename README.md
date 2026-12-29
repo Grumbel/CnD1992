@@ -11,6 +11,8 @@ PC hardware are host code and SDL3. The 3D view of the race is drawn with OpenGL
 at the resolution of the window, and shows more to the sides in a wide one. The
 instruments, map and menus stay the original's. `--original` turns this off.
 
+`--vr` shows the race on a headset through OpenXR, see [docs/vr.md](docs/vr.md).
+
 The game files are not part of this repository. Unpack them somewhere, and pass the
 directory that contains `C&D.EXE`:
 

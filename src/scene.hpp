@@ -31,6 +31,13 @@ struct ScenePrimitive {
     std::shared_ptr<const SceneTexture> texture;
 };
 
+// Where a head in the car looks: its right, up and forward in the axes of the camera,
+// and the tangent of half the angle that it needs to see, both ways.
+struct HeadLook {
+    std::array<double, 9> axes{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    double tangent = 1;
+};
+
 // One picture of the 3D engine. The primitives are in the order in which they cover
 // each other, the last one on top.
 struct SceneView {

@@ -4,6 +4,7 @@
 #pragma once
 #include "scene.hpp"
 #include <memory>
+#include <optional>
 
 namespace cnd {
 
@@ -27,6 +28,9 @@ class SceneCapture {
     // How many times wider than 4:3 the engine is to look. The original's own
     // picture is squeezed by that and of no more use.
     double widen = 1;
+    // Has the engine look there instead. The scene still has the axes of the game's
+    // camera, and what is outside of this view is missing.
+    std::optional<HeadLook> head;
 
   private:
     struct Impl;

@@ -22,7 +22,9 @@ constexpr unsigned object_shift = 0x0000; // coordinates are shifted left by it
 constexpr unsigned object_scale = 0x2120; // and by the negative of this one
 constexpr unsigned vertex_list = 0x00b8;  // of the current object: x, y, z, flags, shade
 constexpr unsigned clip_list = 0x1a80, clip_end = 0x20b6;
-constexpr unsigned camera = 0x1f4a;  // where the world's x, y and z axes are for the eye
+constexpr unsigned matrix = 0x0084; // the camera's, to which the lens is applied
+constexpr unsigned camera =
+    0x1f4a; // as it was before; where the world's x, y and z axes are for the eye
 constexpr unsigned lens = 0x1f44;    // factors of x, y and z, as 1.15 fractions
 constexpr unsigned horizon = 0x00a8; // the normal of the ground, before the lens
 constexpr unsigned polygon_mode = 0x007a, shade_base = 0x2109;
@@ -48,8 +50,9 @@ struct SceneCapture::Impl {
     std::uint64_t number = 0;
     SceneView *view = nullptr; // while the engine is drawing
     std::array<double, 3> scale{1, 1, 1};
-    bool far_away = false;  // the sky is being drawn
-    bool from_list = false; // the polygon to be clipped is taken already
+    std::optional<HeadLook> head; // of the view being drawn
+    bool far_away = false;        // the sky is being drawn
+    bool from_list = false;       // the polygon to be clipped is taken already
     int pending_shift = 0;
     // Points of the world have a shift of their own. It is good for as long as the
     // vertex has these coordinates.
@@ -136,7 +139,35 @@ struct SceneCapture::Impl {
         shifted.clear();
         machine.vga().marking(true);
     }
+    // The camera's axes are complete, and all that depends on them follows.
+    void turn_head() {
+        head = owner.head;
+        if (!head)
+            return;
+        const auto &h = head->axes;
+        for (unsigned row = 0; row < 3; ++row) {
+            const unsigned at = matrix + 6 * row;
+            const double v[3]{double(value(at)), double(value(at + 2)), double(value(at + 4))};
+            for (unsigned i = 0; i < 3; ++i)
+                poke(at + 2 * i, h[3 * i] * v[0] + h[3 * i + 1] * v[1] + h[3 * i + 2] * v[2]);
+        }
+    }
+    void poke(unsigned offset, double number) {
+        const auto word = std::uint16_t(std::lround(std::clamp(number, -32767.0, 32767.0)));
+        const std::uint32_t at = address(engine_data, offset);
+        machine.memory()[at] = std::uint8_t(word);
+        machine.memory()[at + 1] = std::uint8_t(word >> 8);
+    }
     void end_view() {
+        if (view && head) // back to the axes of the game's camera
+            for (SceneVertex &v : view->vertices) {
+                const auto &h = head->axes;
+                const double x = v.x, y = v.y, z = v.z;
+                v.x = float(h[0] * x + h[3] * y + h[6] * z);
+                v.y = float(h[1] * x + h[4] * y + h[7] * z);
+                v.z = float(h[2] * x + h[5] * y + h[8] * z);
+            }
+        head.reset();
         view = nullptr;
         machine.vga().marking(false);
     }
@@ -146,12 +177,12 @@ struct SceneCapture::Impl {
         };
         view->tan_side = factor(2) / factor(0);
         view->tan_up = factor(2) / factor(1);
-        if (owner.widen > 1) {
-            const auto narrow = std::uint16_t(std::max(1.0, value(lens) / owner.widen));
-            const std::uint32_t at = address(engine_data, lens);
-            machine.memory()[at] = std::uint8_t(narrow);
-            machine.memory()[at + 1] = std::uint8_t(narrow >> 8);
-        }
+        if (head) {
+            poke(lens, 32767 / head->tangent);
+            poke(lens + 2, 32767 / head->tangent);
+            poke(lens + 4, 32767);
+        } else if (owner.widen > 1)
+            poke(lens, std::max(1.0, std::floor(value(lens) / owner.widen)));
         scale = {factor(0), factor(1), factor(2)};
         const double width = std::max(1, machine.width()), height = std::max(1, machine.height());
         const auto edge = [&](unsigned i) {
@@ -292,8 +323,8 @@ struct SceneCapture::Impl {
         }
         add(ScenePrimitive::sprite, corners, image);
     }
-    // Always upright on the screen. The vertex is in the middle, or with a negative
-    // height at the foot.
+    // Always upright on the screen, or for a head that may tilt, in the world. The vertex is in the
+    // middle, or with a negative height at the foot.
     void upright_sprite(unsigned offset, int width, int height, unsigned number) {
         const unsigned entry = word(engine_data, sprite_table + 2 * number);
         if (value(vertex_list + offset + 4) <= 0 || entry >= 0xfffe)
@@ -305,10 +336,22 @@ struct SceneCapture::Impl {
             return;
         const SceneVertex middle = listed(offset);
         const double unit = std::ldexp(0.5, value(object_scale)), half = std::abs(height) * unit;
+        std::array<double, 3> right{1, 0, 0}, up{0, 1, 0};
+        if (head) {
+            for (unsigned i = 0; i < 3; ++i)
+                up[i] = value(camera + 6 + 2 * i) / 32768.0;
+            right = {up[1] * middle.z - up[2] * middle.y, up[2] * middle.x - up[0] * middle.z,
+                     up[0] * middle.y - up[1] * middle.x};
+            const double size = std::max(1e-6, std::hypot(right[0], right[1], right[2]));
+            for (double &c : right)
+                c /= size;
+        }
         const auto corner = [&](int x, int y) {
             SceneVertex v = middle;
-            v.x += float(x * width * unit);
-            v.y += float((height < 0 ? y + 1 : y) * half);
+            const double across = x * width * unit, above = (height < 0 ? y + 1 : y) * half;
+            v.x += float(across * right[0] + above * up[0]);
+            v.y += float(across * right[1] + above * up[1]);
+            v.z += float(across * right[2] + above * up[2]);
             v.u = float(x + 1) / 2;
             v.v = float(1 - y) / 2;
             return v;
@@ -353,6 +396,7 @@ struct SceneCapture::Impl {
         cpu.watch(address(engine_code, 0x0022), [this] { begin_view(); });
         cpu.watch(address(engine_code, 0x01da), [this] { end_view(); });
         cpu.watch(address(raster_code, 0x0da9), [this] { flip(); });
+        engine(0x01ef, [this] { turn_head(); });
         engine(0x037a, [this] { set_lens(); });
         cpu.watch(address(raster_code, 0x0032), [this] {
             if (view)

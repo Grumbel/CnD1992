@@ -8,14 +8,18 @@
 #include "scene_capture.hpp"
 #include "sdl_host.hpp"
 #endif
+#include "vr_headset.hpp"
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -29,14 +33,17 @@ never changed.
 
   --program FILE        program to start (default C&D.EXE)
   --args TEXT           its command line (default "-a", AdLib sound)
-  --cycles N            instructions per millisecond (default 20000); fewer
-                        while the computer is too slow
+  --cycles N            instructions per millisecond (default 20000, with
+                        --vr 60000 for smooth motion); fewer while the
+                        computer is too slow
   --state-dir DIR       where the game's own writes go
                         (default $XDG_STATE_HOME/carndriver)
   --window-size WxH     size of the window at the start
   --fullscreen          start in full screen (Alt+Enter toggles)
   --square-pixels       do not stretch 320x200 to 4:3
   --original            the 3D view as the game drew it, not with OpenGL
+  --vr                  on a headset, through OpenXR; Ctrl+R makes the place and
+                        direction of the head those of the seat
   --mute                no sound
   --joystick NAME       use the first joystick whose name contains NAME, or
                         "none" (default: a gamepad, else the first joystick)
@@ -47,6 +54,10 @@ Diagnostics:
   --key MS:KEY[:HOLD]   press KEY at MS for HOLD milliseconds (default 100)
   --screenshot MS:FILE  write a PNG of the original's picture
   --view MS:FILE        write a PNG of what the window shows; also with --headless
+  --vr-head YAW,PITCH,ROLL[,MM[,FOV]]
+                        --vr without a headset: both eyes side by side, the
+                        head turned right, up and clockwise in degrees, the
+                        eyes MM apart (64) with FOV degrees of view (90)
   --dump MS:FILE        write the program's memory at MS, or earlier when the
                         program fails
   --wav FILE            record the sound output
@@ -57,11 +68,12 @@ Diagnostics:
 struct Options {
     fs::path game, state;
     std::string program = "C&D.EXE", arguments = " -a", wav, joystick;
-    unsigned cycles = 20000;
+    unsigned cycles = 0; // 0: the default
     std::uint64_t run_ms = 0;
     int width = 0, height = 0; // of the window
     bool headless = false, original = false, trace = false, fullscreen = false, square = false,
-         mute = false;
+         mute = false, vr = false;
+    std::optional<cnd::SimulatedHead> simulated_head;
     std::multimap<std::uint64_t, std::pair<std::uint16_t, bool>> keys; // by microsecond
     std::multimap<std::uint64_t, std::string> screenshots, views, dumps;
 };
@@ -83,6 +95,24 @@ std::pair<std::uint64_t, std::string> timed(std::string_view text) {
     if (colon == text.npos || colon + 1 == text.size())
         throw UsageError("expected MS:VALUE, got '" + std::string(text) + "'");
     return {number(text.substr(0, colon)) * 1000, std::string(text.substr(colon + 1))};
+}
+
+cnd::SimulatedHead head(const std::string &text) {
+    cnd::SimulatedHead h;
+    double *const values[]{&h.yaw, &h.pitch, &h.roll, &h.eye_distance, &h.field};
+    std::size_t count = 0;
+    std::istringstream in(text);
+    for (std::string part; std::getline(in, part, ',');) {
+        double value = 0;
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (count == 5 || error != std::errc{} || end != part.data() + part.size() ||
+            !(std::abs(value) <= 360))
+            throw UsageError("not a valid head: '" + text + "'");
+        *values[count++] = value;
+    }
+    if (count < 3 || h.eye_distance < 0 || h.field < 10 || h.field > 150)
+        throw UsageError("not a valid head: '" + text + "'");
+    return h;
 }
 
 void add_key(Options &options, std::uint64_t at, std::string_view name, std::uint64_t hold_us) {
@@ -129,7 +159,12 @@ Options parse(int argc, char **argv) {
             options.square = true;
         else if (arg == "--original")
             options.original = true;
-        else if (arg == "--mute")
+        else if (arg == "--vr")
+            options.vr = true;
+        else if (arg == "--vr-head") {
+            options.simulated_head = head(value());
+            options.vr = true;
+        } else if (arg == "--mute")
             options.mute = true;
         else if (arg == "--joystick")
             options.joystick = value();
@@ -166,6 +201,12 @@ Options parse(int argc, char **argv) {
         throw UsageError("missing GAME_DIRECTORY");
     if (options.headless && !options.run_ms)
         throw UsageError("--headless needs --run-ms");
+    if (options.vr && options.original)
+        throw UsageError("--vr and --original exclude each other");
+    if (options.vr && options.headless && !options.simulated_head)
+        throw UsageError("--headless needs --vr-head in place of --vr");
+    if (!options.cycles)
+        options.cycles = options.vr ? 60000 : 20000;
     if (options.state.empty()) {
         if (const char *xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg)
             options.state = fs::path(xdg) / "carndriver";
@@ -219,9 +260,9 @@ int run(Options options) {
     std::unique_ptr<cnd::SdlHost> host;
     std::unique_ptr<cnd::SceneCapture> capture;
     if (!options.headless || !options.views.empty())
-        host = std::make_unique<cnd::SdlHost>(
-            cnd::HostOptions{options.fullscreen, options.mute || options.headless, options.square,
-                             options.headless, options.width, options.height, options.joystick});
+        host = std::make_unique<cnd::SdlHost>(cnd::HostOptions{
+            options.fullscreen, options.mute || options.headless, options.square, options.headless,
+            options.width, options.height, options.joystick, options.vr, options.simulated_head});
     if (host && !options.original)
         capture = std::make_unique<cnd::SceneCapture>(machine);
 #else
@@ -249,6 +290,7 @@ int run(Options options) {
         if (capture) {
             capture->update();
             capture->widen = host->widen();
+            capture->head = host->head();
             scene = capture->shown();
         }
 #endif
@@ -267,7 +309,7 @@ int run(Options options) {
 #ifdef CND_SDL
         for (auto &[at, path] : options.views)
             if (at <= now && !path.empty()) {
-                host->draw(machine, scene.get());
+                host->draw(machine, scene);
                 int width = 0, height = 0;
                 const auto image = host->pixels(width, height);
                 write_file(path, cnd::encode_png(unsigned(width), unsigned(height), image));
@@ -300,7 +342,7 @@ int run(Options options) {
             host->play(audio);
             if (capture)
                 scene = capture->shown();
-            host->present(machine, scene.get());
+            host->present(machine, scene);
             const auto due = origin + std::chrono::microseconds(machine.now_us());
             const std::chrono::duration<double, std::micro> busy = Clock::now() - begin;
             machine.speed(governor.update(busy.count() / cnd::Vga::frame_us));

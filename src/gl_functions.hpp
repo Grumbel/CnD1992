@@ -48,6 +48,7 @@ struct GlFunctions {
     F(int, GetUniformLocation, unsigned, const char *)                                             \
     F(void, UniformMatrix4fv, int, int, unsigned char, const float *)                              \
     F(void, Uniform1i, int, int)                                                                   \
+    F(void, Uniform1f, int, float)                                                                 \
     F(void, BlendFunc, unsigned, unsigned)                                                         \
     F(void, GenBuffers, int, unsigned *)                                                           \
     F(void, DeleteBuffers, int, const unsigned *)                                                  \
