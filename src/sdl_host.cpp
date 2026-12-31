@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -168,6 +169,40 @@ double trigger(Sint16 value) {
     return x <= dead ? 0 : (x - dead) / (1 - dead);
 }
 
+SDL_Scancode gamepad_key(SDL_GamepadButton button) {
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        return SDL_SCANCODE_A; // shift up
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        return SDL_SCANCODE_Z; // shift down
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+        return SDL_SCANCODE_RETURN; // confirm / restart event
+    case SDL_GAMEPAD_BUTTON_EAST:
+        return SDL_SCANCODE_ESCAPE; // views menu / back
+    case SDL_GAMEPAD_BUTTON_WEST:
+        return SDL_SCANCODE_R; // instant replay
+    case SDL_GAMEPAD_BUTTON_START:
+        return SDL_SCANCODE_P; // pause
+    case SDL_GAMEPAD_BUTTON_BACK:
+        return SDL_SCANCODE_L; // full screen view toggle
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK:
+        return SDL_SCANCODE_Q; // end offroad
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        return SDL_SCANCODE_UP;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+        return SDL_SCANCODE_DOWN;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        return SDL_SCANCODE_LEFT;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        return SDL_SCANCODE_RIGHT;
+    default:
+        return SDL_SCANCODE_UNKNOWN;
+    }
+}
+
+constexpr std::array<SDL_Scancode, 5> view_cycle{SDL_SCANCODE_F3, SDL_SCANCODE_F7, SDL_SCANCODE_F8,
+                                                   SDL_SCANCODE_F5, SDL_SCANCODE_F1};
+
 constexpr int sample_rate = 48000, frame_bytes = 4;
 } // namespace
 
@@ -180,7 +215,15 @@ struct SdlHost::Impl {
     SDL_Joystick *joystick = nullptr;
     std::string joystick_name;
     std::set<std::uint16_t> held;
+    std::map<SDL_GamepadButton, std::uint16_t> gamepad_held;
+    std::size_t view_index = 0;
     bool fullscreen = false, square = false;
+
+    void release_gamepad(Machine &machine) {
+        for (const auto &[_, code] : gamepad_held)
+            machine.key(code, false);
+        gamepad_held.clear();
+    }
 
     // Every mode filled the same 4:3 monitor.
     double aspect() const { return square ? 1.6 : 4.0 / 3; }
@@ -427,6 +470,7 @@ bool SdlHost::poll(Machine &machine) {
             for (auto code : s.held)
                 machine.key(code, false);
             s.held.clear();
+            s.release_gamepad(machine);
             break;
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -451,14 +495,41 @@ bool SdlHost::poll(Machine &machine) {
                 s.choose_joystick();
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.gdevice.which)
+            if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.gdevice.which) {
+                s.release_gamepad(machine);
                 s.choose_joystick();
+            }
             break;
         case SDL_EVENT_JOYSTICK_REMOVED:
             if (s.joystick && SDL_GetJoystickID(s.joystick) == event.jdevice.which)
                 s.choose_joystick();
-            else if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.jdevice.which)
+            else if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.jdevice.which) {
+                s.release_gamepad(machine);
                 s.choose_joystick();
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            if (s.gamepad && event.gbutton.which == SDL_GetGamepadID(s.gamepad)) {
+                const auto button = SDL_GamepadButton(event.gbutton.button);
+                SDL_Scancode key = gamepad_key(button);
+                if (button == SDL_GAMEPAD_BUTTON_NORTH) {
+                    key = view_cycle[s.view_index];
+                    s.view_index = (s.view_index + 1) % view_cycle.size();
+                }
+                if (const auto code = scancode(key); code && !s.gamepad_held.contains(button)) {
+                    machine.key(code, true);
+                    s.gamepad_held[button] = code;
+                }
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            if (s.gamepad && event.gbutton.which == SDL_GetGamepadID(s.gamepad)) {
+                const auto button = SDL_GamepadButton(event.gbutton.button);
+                if (const auto it = s.gamepad_held.find(button); it != s.gamepad_held.end()) {
+                    machine.key(it->second, false);
+                    s.gamepad_held.erase(it);
+                }
+            }
             break;
         }
     }
@@ -467,15 +538,8 @@ bool SdlHost::poll(Machine &machine) {
         const double steer = thumbstick(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_LEFTX));
         const double gas = trigger(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
         const double brake = trigger(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
-        machine.joystick = {
-            steer,
-            -(gas - brake),
-            gas,
-            brake,
-            {SDL_GetGamepadButton(s.gamepad, SDL_GAMEPAD_BUTTON_SOUTH),
-             SDL_GetGamepadButton(s.gamepad, SDL_GAMEPAD_BUTTON_EAST)},
-            true,
-            true};
+        // Buttons are sent as key events above so they work without calibration.
+        machine.joystick = {steer, -(gas - brake), gas, brake, {false, false}, true, true};
     } else if (s.joystick) {
         machine.joystick = {
             thumbstick(SDL_GetJoystickAxis(s.joystick, 0)),

@@ -26,10 +26,21 @@ The game directory is never changed. Settings, records and replays go to
 
 ## Controls
 
-Gamepads work without calibrating in the game: the left stick steers, the right
-trigger is gas and the left trigger is brake. Non-gamepad joysticks still use the
+Gamepads work without calibrating in the game. Non-gamepad joysticks still use the
 legacy gameport (`201h`). `--joystick NAME` selects a device by name, or `none` to
 disable it.
+
+| Gamepad | Action |
+| --- | --- |
+| Left stick X | Steer (analog) |
+| Right / left trigger | Gas / brake (analog) |
+| Right / left bumper | Shift up / down (`A` / `Z`) |
+| D-pad | Arrow keys (menu navigation) |
+| A / B | Confirm or restart (`Enter`) / views menu or back (`Esc`) |
+| X | Instant replay (`R`) |
+| Y | Cycle views (`F3`, `F7`, `F8`, `F5`, `F1`) |
+| Start / Back | Pause (`P`) / full screen toggle (`L`) |
+| Left stick click | End offroad (`Q`) |
 
 Key controls from the game's built-in help (`H` or `?`):
 
