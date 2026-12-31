@@ -451,8 +451,8 @@ std::uint8_t Machine::port_in8(std::uint16_t port) {
         };
         if (!joystick.present)
             return 0xff;
-        return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) | 8 | 4 |
-                (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
+        return 0xc0 | (joystick.buttons[0] ? 0 : 0x10) | (joystick.buttons[1] ? 0 : 0x20) |
+               (running(joystick.x) ? 1 : 0) | (running(joystick.y) ? 2 : 0);
     }
     case 0x388:
     case 0x389:

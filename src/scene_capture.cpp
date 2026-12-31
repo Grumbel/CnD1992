@@ -45,6 +45,7 @@ struct SceneCapture::Impl {
     Machine &machine;
     SceneCapture &owner;
     unsigned base = 0; // the program's segment while the watches are set
+    std::vector<std::uint32_t> watched;
     std::shared_ptr<Scene> building;
     std::shared_ptr<const Scene> shown;
     std::uint64_t number = 0;
@@ -384,21 +385,30 @@ struct SceneCapture::Impl {
             textures.clear();
     }
 
+    void watch(std::uint32_t at, std::function<void()> action) {
+        machine.cpu().watch(at, std::move(action));
+        watched.push_back(at);
+    }
+    void clear_watches() {
+        for (const std::uint32_t at : watched)
+            machine.cpu().unwatch(at);
+        watched.clear();
+    }
+
     void set_watches(unsigned segment) {
         base = segment;
-        Cpu &cpu = machine.cpu();
         const auto engine = [&](unsigned offset, std::function<void()> action) {
-            cpu.watch(address(engine_code, offset), [this, action = std::move(action)] {
+            watch(address(engine_code, offset), [this, action = std::move(action)] {
                 if (view)
                     action();
             });
         };
-        cpu.watch(address(engine_code, 0x0022), [this] { begin_view(); });
-        cpu.watch(address(engine_code, 0x01da), [this] { end_view(); });
-        cpu.watch(address(raster_code, 0x0da9), [this] { flip(); });
+        watch(address(engine_code, 0x0022), [this] { begin_view(); });
+        watch(address(engine_code, 0x01da), [this] { end_view(); });
+        watch(address(raster_code, 0x0da9), [this] { flip(); });
         engine(0x01ef, [this] { turn_head(); });
         engine(0x037a, [this] { set_lens(); });
-        cpu.watch(address(raster_code, 0x0032), [this] {
+        watch(address(raster_code, 0x0032), [this] {
             if (view)
                 ground();
         });
@@ -407,7 +417,7 @@ struct SceneCapture::Impl {
         engine(0x016d, [this] { far_away = false; });
         engine(0x018b, [this] { far_away = true; });
         engine(0x018e, [this] { far_away = false; });
-        cpu.watch(address(0, 0x8bd9), [this] {
+        watch(address(0, 0x8bd9), [this] {
             if (view)
                 scenery();
         });
@@ -455,7 +465,7 @@ struct SceneCapture::Impl {
 };
 
 SceneCapture::SceneCapture(Machine &machine) : impl_(std::make_unique<Impl>(machine, *this)) {}
-SceneCapture::~SceneCapture() { impl_->machine.cpu().clear_watches(); }
+SceneCapture::~SceneCapture() { impl_->clear_watches(); }
 
 void SceneCapture::update() {
     Impl &s = *impl_;
@@ -480,10 +490,10 @@ void SceneCapture::update() {
     const bool there = segment && at + start.size() <= memory.size() &&
                        std::equal(start.begin(), start.end(), memory.begin() + std::ptrdiff_t(at));
     if (there && s.base != segment) {
-        s.machine.cpu().clear_watches();
+        s.clear_watches();
         s.set_watches(segment);
     } else if (!there && s.base) {
-        s.machine.cpu().clear_watches();
+        s.clear_watches();
         s.end_view();
         s.building.reset();
         s.shown.reset();

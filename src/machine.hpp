@@ -24,11 +24,14 @@
 
 namespace cnd {
 
-// An axis is -1..1, right and down positive.
+// An axis is -1..1, right and down positive. When gamepad is true, gas and
+// brake are independent 0..1 triggers.
 struct Joystick {
     double x = 0, y = 0;
+    double gas = 0, brake = 0;
     bool buttons[2]{};
     bool present = false;
+    bool gamepad = false;
     // Reads of port 201h while an axis is in the middle, and how many more or
     // fewer at its limits.
     static constexpr unsigned center = 300, reach = 150;

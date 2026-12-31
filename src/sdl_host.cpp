@@ -161,6 +161,13 @@ double thumbstick(Sint16 value) {
     return std::abs(x) <= dead ? 0 : std::copysign((std::abs(x) - dead) / (1 - dead), x);
 }
 
+// Triggers report 0..32767. Drop tiny resting noise and rescale the rest.
+double trigger(Sint16 value) {
+    constexpr double dead = 500 / 32767.0;
+    const double x = std::clamp(value / 32767.0, 0.0, 1.0);
+    return x <= dead ? 0 : (x - dead) / (1 - dead);
+}
+
 constexpr int sample_rate = 48000, frame_bytes = 4;
 } // namespace
 
@@ -169,6 +176,7 @@ struct SdlHost::Impl {
     SDL_GLContext context = nullptr;
     std::unique_ptr<GlView> view;
     SDL_AudioStream *audio = nullptr;
+    SDL_Gamepad *gamepad = nullptr;
     SDL_Joystick *joystick = nullptr;
     std::string joystick_name;
     std::set<std::uint16_t> held;
@@ -245,6 +253,8 @@ struct SdlHost::Impl {
     }
 
     void choose_joystick() {
+        SDL_CloseGamepad(gamepad);
+        gamepad = nullptr;
         SDL_CloseJoystick(joystick);
         joystick = nullptr;
         if (joystick_name == "none")
@@ -253,11 +263,16 @@ struct SdlHost::Impl {
         SDL_JoystickID *ids = SDL_GetJoysticks(&count);
         // Some keyboards also register as joysticks, so gamepads come first.
         for (const bool want_gamepad : {true, false})
-            for (int i = 0; i < count && !joystick; ++i) {
+            for (int i = 0; i < count && !gamepad && !joystick; ++i) {
                 const char *name = SDL_GetJoystickNameForID(ids[i]);
-                if (joystick_name.empty() ? SDL_IsGamepad(ids[i]) != want_gamepad
+                const bool is_gamepad = SDL_IsGamepad(ids[i]);
+                if (joystick_name.empty() ? is_gamepad != want_gamepad
                                           : !name || !SDL_strcasestr(name, joystick_name.c_str()))
                     continue;
+                if (is_gamepad) {
+                    gamepad = SDL_OpenGamepad(ids[i]);
+                    continue;
+                }
                 joystick = SDL_OpenJoystick(ids[i]);
                 if (joystick && SDL_GetNumJoystickAxes(joystick) < 2) {
                     SDL_CloseJoystick(joystick);
@@ -265,7 +280,9 @@ struct SdlHost::Impl {
                 }
             }
         SDL_free(ids);
-        if (joystick)
+        if (gamepad)
+            SDL_Log("Gamepad: %s", SDL_GetGamepadName(gamepad));
+        else if (joystick)
             SDL_Log("Joystick: %s", SDL_GetJoystickName(joystick));
         else if (!joystick_name.empty())
             SDL_Log("No joystick matches '%s'", joystick_name.c_str());
@@ -295,6 +312,7 @@ struct SdlHost::Impl {
     }
     ~Impl() {
         stop_thread();
+        SDL_CloseGamepad(gamepad);
         SDL_CloseJoystick(joystick);
         SDL_DestroyAudioStream(audio);
         headset.reset();
@@ -427,23 +445,47 @@ bool SdlHost::poll(Machine &machine) {
             }
             break;
         }
+        case SDL_EVENT_GAMEPAD_ADDED:
         case SDL_EVENT_JOYSTICK_ADDED:
-            if (!s.joystick)
+            if (!s.gamepad && !s.joystick)
+                s.choose_joystick();
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.gdevice.which)
                 s.choose_joystick();
             break;
         case SDL_EVENT_JOYSTICK_REMOVED:
             if (s.joystick && SDL_GetJoystickID(s.joystick) == event.jdevice.which)
                 s.choose_joystick();
+            else if (s.gamepad && SDL_GetGamepadID(s.gamepad) == event.jdevice.which)
+                s.choose_joystick();
             break;
         }
     }
     machine.joystick = {};
-    if (s.joystick)
+    if (s.gamepad) {
+        const double steer = thumbstick(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+        const double gas = trigger(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        const double brake = trigger(SDL_GetGamepadAxis(s.gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        machine.joystick = {
+            steer,
+            -(gas - brake),
+            gas,
+            brake,
+            {SDL_GetGamepadButton(s.gamepad, SDL_GAMEPAD_BUTTON_SOUTH),
+             SDL_GetGamepadButton(s.gamepad, SDL_GAMEPAD_BUTTON_EAST)},
+            true,
+            true};
+    } else if (s.joystick) {
         machine.joystick = {
             thumbstick(SDL_GetJoystickAxis(s.joystick, 0)),
             thumbstick(SDL_GetJoystickAxis(s.joystick, 1)),
+            0,
+            0,
             {SDL_GetJoystickButton(s.joystick, 0), SDL_GetJoystickButton(s.joystick, 1)},
-            true};
+            true,
+            false};
+    }
     return true;
 }
 

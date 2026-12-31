@@ -116,10 +116,42 @@ void unchained() {
     expect(vga.marks()[320 + 10] == 1, "marks go along with a copy");
 }
 
+void joystick_port() {
+    Sandbox box;
+    // Triggers port 201h and counts reads until bits 0..3 are all 0.
+    // Exits with AH = axis 0 count / 10, AL = axis 1 count / 10.
+    box.file("T.COM", {0xba, 0x01, 0x02,             // mov dx,201h
+                       0xee,                         // out dx,al
+                       0x31, 0xdb, 0x31, 0xc9,       // xor bx,bx; xor cx,cx
+                       0xec,                         // in al,dx
+                       0xa8, 0x0c,                   // test al,0Ch (absent axes must be 0)
+                       0x75, 0x1b,                   // jnz fail
+                       0xa8, 0x01, 0x74, 0x01, 0x43, // test al,1; jz +1; inc bx
+                       0xa8, 0x02, 0x74, 0x01, 0x41, // test al,2; jz +1; inc cx
+                       0xa8, 0x03, 0x75, 0xed,       // test al,3; jnz loop
+                       0x89, 0x1e, 0x00, 0x02,       // mov [200h],bx
+                       0x89, 0x0e, 0x02, 0x02,       // mov [202h],cx
+                       0xb8, 0x00, 0x4c, 0xcd, 0x21, // exit 0
+                       0xb8, 0x01, 0x4c, 0xcd, 0x21});
+    cnd::Drive drive(box.game, box.state);
+    cnd::Machine machine(drive, {});
+    machine.joystick.present = true;
+    machine.joystick.x = -1.0;
+    machine.joystick.y = 1.0;
+    machine.start("T.COM", "");
+    machine.run_until(100000);
+    expect(machine.exited() && machine.exit_code() == 0, "joystick port exits cleanly");
+    const auto counts = machine.read(std::uint32_t(machine.load_segment()) * 16 + 0x100, 4);
+    const unsigned x = unsigned(counts[0] | counts[1] << 8);
+    const unsigned y = unsigned(counts[2] | counts[3] << 8);
+    expect(x == cnd::Joystick::center - cnd::Joystick::reach, "joystick axis 0 timing");
+    expect(y == cnd::Joystick::center + cnd::Joystick::reach, "joystick axis 1 timing");
+}
+
 } // namespace
 
 int main() {
-    for (auto test : {exit_code, timer_hook, expanded_memory, files, unchained})
+    for (auto test : {exit_code, timer_hook, expanded_memory, files, unchained, joystick_port})
         try {
             test();
         } catch (const std::exception &error) {

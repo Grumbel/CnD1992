@@ -1207,6 +1207,14 @@ void Cpu::watch(std::uint32_t address, Watch callback) {
     watching_ = true;
 }
 
+void Cpu::unwatch(std::uint32_t address) {
+    watches_.erase(address);
+    filter_.reset();
+    for (const auto &[at, _] : watches_)
+        filter_.set(at & 4095);
+    watching_ = !watches_.empty();
+}
+
 void Cpu::clear_watches() {
     watches_.clear();
     filter_.reset();

@@ -80,3 +80,23 @@ The camera's position (12B5:1EEA, 1EEE, 1EF2; 32 bits each) counts in 1/16 m, th
 vertices in 1/8 m. The matrix at 12B5:0084 has the world's x, y and z axes as the eye
 sees them, in rows; at 2E35:01EF it is complete, and everything that depends on the
 direction of the view is computed after that.
+
+## Analog input
+
+The game's gameport routine (`0000:B1D1`) reads up to four axes from port `201h`.
+During live driving (skipped during replay when `77AB:3850` is non-zero), the physics
+reads:
+
+| Variable | Meaning |
+| --- | --- |
+| `77AB:8BD8` | Steering; high byte is signed `-127..127` (left negative) |
+| `77AB:8BDC` | Keyboard throttle ramp (`0..7FFFh`) |
+| `77AB:8BDE` | Gas/brake input (`-7FFFh..7FFFh`, brake negative) |
+| `77AB:8BE7` | Start-line brake flag, cleared once throttle is applied with non-zero `8BDC` |
+| `77AB:18CC` | Steering mode (`3` = joystick absolute, no keyboard auto-center) |
+
+At `0000:E373` the game ramps `8BDC` from `8BDE`, and at `0000:E3C0` it combines the
+two into the effective gas/brake value at `77AB:8BDA` (negative bypasses the ramp).
+`AnalogInput` writes gamepad steering and `gas - brake` at `0000:E373` and clears
+`8BDC` at `0000:E3C0` while a stick or trigger is active, so steady partial throttle
+does not ramp up to full. When the gamepad rests at zero, keyboard input is left alone.

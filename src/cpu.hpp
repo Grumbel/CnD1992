@@ -73,6 +73,7 @@ class Cpu {
     // may change registers, also CS:IP. Not to be changed from within a callback.
     using Watch = std::function<void()>;
     void watch(std::uint32_t address, Watch callback);
+    void unwatch(std::uint32_t address);
     void clear_watches();
 
   private:

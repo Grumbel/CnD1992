@@ -18,8 +18,9 @@ add_library(nuked_opl3 STATIC third_party/nuked-opl3/opl3.c)
 target_include_directories(nuked_opl3 SYSTEM PUBLIC third_party/nuked-opl3)
 
 add_library(cnd_machine STATIC
-  src/bios.cpp src/cpu.cpp src/dos.cpp src/drive.cpp src/ems.cpp src/keyboard.cpp src/machine.cpp
-  src/opl.cpp src/pit.cpp src/png.cpp src/scene_capture.cpp src/vga.cpp)
+  src/analog_input.cpp src/bios.cpp src/cpu.cpp src/dos.cpp src/drive.cpp src/ems.cpp
+  src/keyboard.cpp src/machine.cpp src/opl.cpp src/pit.cpp src/png.cpp src/scene_capture.cpp
+  src/vga.cpp)
 target_include_directories(cnd_machine PUBLIC src)
 target_include_directories(cnd_machine SYSTEM PRIVATE third_party/font8x8)
 target_compile_options(cnd_machine PRIVATE -Wall -Wextra)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Ingo Ruhnke <grumbel@gmail.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "analog_input.hpp"
 #include "governor.hpp"
 #include "machine.hpp"
 #include "png.hpp"
@@ -256,6 +257,7 @@ int run(Options options) {
     } else
         config.start_time = std::time(nullptr);
     cnd::Machine machine(drive, config);
+    cnd::AnalogInput analog(machine);
 #ifdef CND_SDL
     std::unique_ptr<cnd::SdlHost> host;
     std::unique_ptr<cnd::SceneCapture> capture;
@@ -286,6 +288,7 @@ int run(Options options) {
         const auto begin = Clock::now();
         if (host && !options.headless && !host->poll(machine))
             break;
+        analog.update();
         std::shared_ptr<const cnd::Scene> scene;
         if (capture) {
             capture->update();
