@@ -24,6 +24,33 @@ nix run . -- --help
 The game directory is never changed. Settings, records and replays go to
 `$XDG_STATE_HOME/carndriver`.
 
+## Controls
+
+Gamepads work without calibrating in the game: the left stick steers, the right
+trigger is gas and the left trigger is brake. Non-gamepad joysticks still use the
+legacy gameport (`201h`). `--joystick NAME` selects a device by name, or `none` to
+disable it.
+
+Key controls from the game's built-in help (`H` or `?`):
+
+| Action | Keys |
+| --- | --- |
+| Steer, gas, brake | Arrow keys (`Shift`+arrows for full lock) |
+| Shift up / down | `A` / `Z` (some events disable auto-shifting) |
+| Brake (keyboard) / center wheel (mouse) / end replay | `Space` |
+| End offroad | `Q` |
+| Pause / restart event / views menu | `P` / `Enter` / `Esc` |
+| Views | `F1`–`F12` (`F1`–`F3` driver, `F4` above, `F5` nearest, `F6` finish, `F7` chase, `F8` heli, `F9` external, `F10` blimp, `F11` split, `F12` drop) |
+| Pan / center pan / zoom view | `Alt`+arrows / `Alt`+Pad `5` / `<` `>` |
+| Raise / lower eye | `T` / `G` |
+| Full screen view toggle | `L` |
+| Zoom map | `Shift`+`<` `>` |
+| Instant / full replay (fast / slow) | `R` / `Shift`+`R` (`F` / `S`) |
+| Menus | `Shift`+`T` tracks, `Shift`+`C` cars, `Shift`+`V` views, `Shift`+`D` detail, `Shift`+`S` setup, `Shift`+`M` magazine, `Ctrl`+`L` laps |
+| Quit | `Ctrl`+`Q` |
+
+The game has no handbrake, clutch, horn or boost.
+
 ## The original for comparison
 
 ```sh
